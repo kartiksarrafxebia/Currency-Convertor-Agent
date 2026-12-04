@@ -1,6 +1,6 @@
 # Currency Converter AI Agent
 
-A small LangChain agent that converts currencies from plain-language questions, such as *"Convert 100 USD to INR"* or *"What was 50 euros in pounds on 15 January 2025?"*. The model works out the amount, the currencies and the date; a Python tool fetches the real exchange rate, so rates are never guessed.
+A small LangChain agent that converts currencies from plain-language questions, such as *"Convert 100 USD to INR"* or *"What was 50 euros in pounds on 15 January 2025?"*. The model works out the amount, the currencies and the date; a Python tool fetches the real exchange rate, so rates are never guessed. You can chat with it in the **browser** (FastAPI) or in the **terminal**.
 
 ## How it works
 
@@ -11,15 +11,16 @@ Your question ──► agent (LangChain create_agent, Groq model)
                   convert_currency tool ──► Frankfurter API (free, no key)
                      │  rate + rate date
                      ▼
-                  formatted answer in the terminal (rich)
+                  formatted answer in the browser chat or the terminal
 ```
 
 | Part | Technology |
 |---|---|
-| Agent | LangChain 1.x `create_agent` (LangGraph underneath) |
+| Agent | LangChain 1.x `create_agent` (LangGraph underneath), keeps the last 20 messages so follow-ups like "and in euros?" work |
 | LLM | Groq (default), OpenRouter, Hugging Face or Ollama, all OpenAI-compatible |
 | Exchange rates | [Frankfurter API](https://frankfurter.dev): free, no API key. Reference rates published by the European Central Bank and other central banks, updated on working days |
-| Terminal output | `rich` (panels, Markdown, spinner) |
+| Browser UI | FastAPI + Jinja2 template (`web.py`, `templates/index.html`) |
+| Terminal UI | `rich` (panels, Markdown, spinner) |
 
 ## The tool
 
@@ -48,19 +49,41 @@ Use Python 3.11–3.13. Python 3.15 on this laptop has a broken pip, so don't cr
 
 ## Run
 
+### Browser chat (FastAPI)
+
+```cmd
+cd /d "C:\Users\KartikSarraf\python-projects\currency convertor"
+.venv\Scripts\python.exe -m uvicorn web:app --port 8000
+```
+
+Then open http://127.0.0.1:8000.
+- Each browser tab is its own conversation. Click **New chat** to start over.
+- Press Ctrl+C in cmd to stop the server.
+- If port 8000 is already in use by another agent, use `--port 8001`.
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /` | Chat page (`templates/index.html`) |
+| `POST /api/chat` | `{session_id, message}` → `{answer}` (or `{error}`) |
+| `POST /api/reset` | `{session_id}` → forgets that chat |
+| `GET /api/info` | Model in use |
+| `GET /docs` | FastAPI's interactive API docs |
+
+### Terminal
+
 ```cmd
 cd /d "C:\Users\KartikSarraf\python-projects\currency convertor"
 .venv\Scripts\python.exe main.py
 ```
 
-Example questions:
+Type `exit` to quit.
 
-- `Convert 100 USD to INR`
+### Example questions
+
+- `Convert 100 USD to INR`, then `and in euros?`
 - `How much is 2500 rupees in dollars?`
 - `50 EUR to GBP on 2025-01-15`
 - `What is 1 dollar in yen?`
-
-Type `exit` to quit.
 
 ## Models and limits
 
@@ -81,15 +104,33 @@ The Frankfurter API needs internet access but no key. If it can't be reached, th
 | `MAX_OUTPUT_TOKENS` | 900 (Qwen on Groq), 3000 (gpt-oss) | Answer length cap |
 | `REASONING_EFFORT` | medium (gpt-oss) | `low` is faster |
 
+| `BASE_URL` | | Point at any other OpenAI-compatible server |
+
 For Ollama, also run `uv pip install --python .venv\Scripts\python.exe langchain-ollama`.
+
+## Troubleshooting
+
+| Message | What to do |
+|---|---|
+| `Currency API error: ... 404` or `422` | A currency code isn't supported, or there's no rate for that date. Check the code (for example `INR`, not `RS`) |
+| `Currency API error: ... ConnectionError / Timeout` | No internet access to `api.frankfurter.dev`. Check your connection or proxy |
+| `Error: Date must be in YYYY-MM-DD format.` | Give the date like `2025-01-15` |
+| `Today's free token limit for this model is used up` | Switch model (`MODEL=openai/gpt-oss-20b`) or wait until the limit resets |
+| `The API key was rejected` | Check `GROQ_API_KEY` in `.env` |
+| Browser page doesn't load | Check that the uvicorn command is still running and that you opened the same port |
+| `[Errno 10048] ... address already in use` | Another app uses port 8000: stop it, or run with `--port 8001` |
 
 ## Files
 
 | File | Purpose |
 |---|---|
-| `main.py` | Interactive loop, agent setup, formatted output, friendly errors |
+| `main.py` | Agent setup, terminal chat loop, conversation history, LaTeX clean-up, friendly errors |
+| `web.py` | FastAPI browser chat: chat, reset and info endpoints; one history per browser tab |
+| `templates/index.html` | Chat page (chat bubbles, Markdown answers, light/dark theme) |
 | `currency_convertor_tool.py` | `convert_currency` tool (Frankfurter API) |
 | `prompts.py` | System prompt |
 | `config.py` | Provider presets, model, rate limiting, retries |
 | `requirements.txt` | Dependencies |
 | `.env.example` | Template for `.env` (keys stay out of git) |
+
+`.env` is listed in `.gitignore`. Never commit it.
