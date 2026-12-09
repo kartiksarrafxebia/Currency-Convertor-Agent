@@ -1,6 +1,7 @@
 import re
 
 from langchain.agents import create_agent
+from langchain_core.messages import AIMessage, HumanMessage
 from rich.console import Console
 from rich.markdown import Markdown
 from rich.panel import Panel
@@ -11,7 +12,8 @@ from config import describe, get_llm
 from prompts import SYSTEM_PROMPT
 
 console = Console()
-MAX_HISTORY = 20  # messages kept between turns, so follow-ups like "now double it" refer to the last answer
+MAX_HISTORY = 20  # messages (10 question/answer pairs) kept, so follow-ups like "and in euros?" work
+MAX_MESSAGE_LENGTH = 4000  # same limit as the browser chat (web.py)
 
 # LaTeX that models sometimes emit, mapped to plain symbols a terminal can show.
 LATEX_SYMBOLS = {
@@ -38,20 +40,26 @@ def create_currency_covertor_agent():
 
 
 def ask_covertor(agent, history, question):
+    """Send the question with the conversation so far; returns (answer, updated history).
 
+    Only your questions and the agent's final answers are kept, never the tool calls in between.
+    Cutting the history to the last MAX_HISTORY messages can therefore never separate a tool call
+    from its result (which the model API rejects), and requests stay small."""
     for attempt in (1, 2):
         try:
-            response = agent.invoke({
-                "messages": history + [
-                    ("user", question)
-                ]
-            })
-            return response["messages"][-1].content, response["messages"][-MAX_HISTORY:]
+            response = agent.invoke({"messages": history + [HumanMessage(question)]})
+            break
         except Exception as e:
             # Free models sometimes send a malformed tool call, which Groq rejects outright: try once more.
             if attempt == 1 and "tool call validation failed" in str(e):
                 continue
             raise
+    answer = response["messages"][-1].content
+    kept = history + [HumanMessage(question), AIMessage(clean_answer(answer))]
+    # Drop whole question/answer pairs from the front so the history always starts with a question.
+    while len(kept) > MAX_HISTORY:
+        kept = kept[2:]
+    return answer, kept
 
 
 def clean_answer(text: str) -> str:
@@ -61,7 +69,7 @@ def clean_answer(text: str) -> str:
     for latex, symbol in LATEX_SYMBOLS.items():
         text = text.replace(latex, symbol)
     text = re.sub(r"\\[()\[\]]", "", text)        # \( \) \[ \] maths delimiters
-    text = re.sub(r"\$\$?([^$\n]+?)\$\$?", r"\1", text)  # $...$ and $$...$$
+    # No $...$ rule: currency answers contain amounts like "$100 is about $120", which it would strip.
     return text.replace("{", "").replace("}", "").strip()
 
 
@@ -76,12 +84,19 @@ def friendly_error(e: Exception) -> str:
         return "Too many requests this minute. Wait a few seconds and ask again."
     if "401" in msg or "invalid api key" in msg.lower():
         return "The API key was rejected. Check GROQ_API_KEY in .env."
+    if "timed out" in msg.lower() or "timeout" in type(e).__name__.lower():
+        return "The model didn't answer in time. Please try again in a moment."
     return msg[:300]
 
 
 def main():
 
-    agent = create_currency_covertor_agent()
+    try:
+        agent = create_currency_covertor_agent()
+    except Exception as e:  # e.g. no API key yet: explain instead of showing a traceback
+        console.print(Panel(friendly_error(e), title="[bold red]Cannot start[/]", title_align="left",
+                            border_style="red", padding=(0, 1)))
+        return
     history = []  # earlier questions and answers, so "and in euros?" works
 
     console.print(Panel(
@@ -104,6 +119,12 @@ def main():
             break
 
         if not question:
+            console.print("[yellow]Please type a question first.[/]")
+            continue
+
+        if len(question) > MAX_MESSAGE_LENGTH:
+            console.print(f"[yellow]Your message is too long ({len(question)} characters). "
+                          f"The limit is {MAX_MESSAGE_LENGTH}.[/]")
             continue
 
         try:

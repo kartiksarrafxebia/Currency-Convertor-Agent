@@ -40,16 +40,6 @@
   .error { align-self: flex-start; color: var(--err); border: 1px solid var(--err); background: var(--panel); white-space: pre-wrap; }
   .status { align-self: center; font-size: 13px; color: var(--muted); }
   .status.ok { color: var(--ok); } .status.err { color: var(--err); }
-  .preview { align-self: flex-start; width: min(100%, 520px); background: var(--warn-bg);
-             border: 1px solid var(--warn-border); border-radius: 12px; padding: 14px 16px; }
-  .preview h2 { margin: 0 0 10px; font-size: 15px; }
-  .preview dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0 0 14px; }
-  .preview dt { font-weight: 600; } .preview dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .preview .actions { display: flex; gap: 8px; }
-  .preview button { border-radius: 8px; padding: 8px 16px; font: inherit; cursor: pointer; border: 1px solid var(--border); }
-  .preview .yes { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
-  .preview .no { background: var(--panel); color: var(--text); }
-  .preview button:disabled { opacity: .5; cursor: default; }
   .typing { align-self: flex-start; color: var(--muted); font-size: 14px; }
   form { display: flex; gap: 8px; padding: 12px 16px; background: var(--panel); border-top: 1px solid var(--border); }
   form .inner { max-width: 760px; margin: 0 auto; width: 100%; display: flex; gap: 8px; }
@@ -64,7 +54,7 @@
 <body>
 <header>
   <div>
-    <h1>Currency Convertor Agent</h1>
+    <h1>Currency Converter Agent</h1>
     <div class="model" id="model">Loading model…</div>
   </div>
   <button id="reset" type="button">New chat</button>
@@ -78,7 +68,7 @@
 
 <form id="form">
   <div class="inner">
-    <textarea id="input" rows="1" placeholder="Type your request… (Enter to send, Shift+Enter for a new line)" autofocus></textarea>
+    <textarea id="input" rows="1" data-max="{{ max_length }}" placeholder="Type your request… (Enter to send, Shift+Enter for a new line)" autofocus></textarea>
     <button id="send" type="submit">Send</button>
   </div>
 </form>
@@ -108,19 +98,30 @@ function setBusy(on) { busy = on; send.disabled = on; }
 async function post(url, body) {
   const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.detail || ("Request failed (" + res.status + ")"));
+  if (!res.ok) throw new Error(errorText(data.detail) || ("Request failed (" + res.status + ")"));
   return data;
 }
 
+// FastAPI's `detail` can be a string or a list of {msg} objects: always turn it into readable text.
+function errorText(detail) {
+  if (!detail) return "";
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) return detail.map(d => (d && d.msg) || String(d)).join("; ");
+  return detail.msg || JSON.stringify(detail);
+}
+
+const MAX_LENGTH = parseInt(input.dataset.max, 10) || 4000;
+
 document.getElementById("form").addEventListener("submit", async (e) => {
   e.preventDefault();
+  if (busy) return;
   const text = input.value.trim();
-  if (!text || busy) return;
-  // A new message replaces any preview still waiting for a click.
-  document.querySelectorAll(".preview .actions").forEach(a => {
-    a.parentElement.appendChild(Object.assign(document.createElement("div"), { className: "status", textContent: "Replaced by your next message." }));
-    a.remove();
-  });
+  if (!text) { add("status err", "Please type a question first."); input.focus(); return; }
+  if (text.length > MAX_LENGTH) {
+    // Keep the text in the box so it can be shortened.
+    add("status err", "Your message is too long (" + text.length + " characters). The limit is " + MAX_LENGTH + ".");
+    input.focus(); return;
+  }
   input.value = ""; input.style.height = "";
   add("msg user", text);
   setBusy(true);
@@ -130,7 +131,6 @@ document.getElementById("form").addEventListener("submit", async (e) => {
     typing.remove();
     if (r.error) add("msg error", r.error);
     else add("msg bot", r.answer || "(no reply)", true);
-    if (r.pending) showPreview(r.pending);
   } catch (err) { typing.remove(); add("msg error", String(err.message || err)); }
   setBusy(false); input.focus();
 });
